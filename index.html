@@ -2798,8 +2798,8 @@
                                 <div class="min-w-0">
                                     <h3 class="text-sm sm:text-base font-extrabold text-[#1E103C]">Distribusi GTK &amp; Kebutuhan Guru</h3>
                                     <div class="flex flex-wrap items-center gap-1.5 mt-1">
-                                        <button type="button" onclick="app.changeMenu('kebutuhan')" class="px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums transition ${totalDefisit > 0 ? 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-200' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'}">Defisit: ${totalDefisit} Guru${defisitMapelCount > 0 ? ` (${defisitMapelCount} Mapel)` : ''}</button>
-                                        ${totalSurplus > 0 ? `<button type="button" onclick="app.changeMenu('kebutuhan')" class="px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition">Surplus: +${totalSurplus} Guru (${surplusMapelCount} Mapel)</button>` : ''}
+                                        <button type="button" onclick="app.changeMenu('${state.user.role === 'Korwil' ? 'binaan' : 'kebutuhan'}')" class="px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums transition ${totalDefisit > 0 ? 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-200' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'}">Defisit: ${totalDefisit} Guru${defisitMapelCount > 0 ? ` (${defisitMapelCount} Mapel)` : ''}</button>
+                                        ${totalSurplus > 0 ? `<button type="button" onclick="app.changeMenu('${state.user.role === 'Korwil' ? 'binaan' : 'kebutuhan'}')" class="px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition">Surplus: +${totalSurplus} Guru (${surplusMapelCount} Mapel)</button>` : ''}
                                     </div>
                                 </div>
                                 ${isAdmin ? `<button type="button" onclick="app.exportExcel('gtk')" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 flex-shrink-0"><span>&#8681;</span> Export Excel</button>` : ''}
@@ -4603,7 +4603,7 @@
                         setSessionHint(true);
                         saveLoginDomainHint(identifier, matchedRoleHint || state.user.role);
                     }
-                    state.loginAttempts = 0; state.currentMenu = 'dashboard'; state.filterJenjang = 'SEMUA'; state.filterKecamatan = 'SEMUA'; state.filterSekolah = 'SEMUA';
+                    state.loginAttempts = 0; state.currentMenu = 'dashboard'; state.filterJenjang = 'SEMUA'; state.filterKecamatan = 'SEMUA'; state.filterSekolah = 'SEMUA'; state.filterKebutuhanMapel = 'SEMUA';
                     resetAllPages(); resetIdleTimer();
                     if (btn) btn.textContent = 'Membuka Dashboard...';
                     await startRealtimeSyncIfProduction();

@@ -1027,8 +1027,8 @@
             tendik: new Set(['gtk_pegawai', 'sekolah']),
             tkd: new Set(['tkd_master', 'tkd_usulan', 'tkd_presensi', 'tkd_rekapan_bulanan', 'sekolah']),
             pensiun: new Set(['gtk_pegawai']),
-            kebutuhan: new Set(['kebutuhan_guru', 'sekolah']),
-            pemetaan: new Set(['sekolah', 'gtk_pegawai']),
+            kebutuhan: new Set(['kebutuhan_guru', 'sekolah', 'gtk_pegawai']),
+            pemetaan: new Set(['sekolah', 'gtk_pegawai', 'kebutuhan_guru']),
             kompetensi: new Set(['gtk_pegawai']),
             mutasi: new Set(['mutasi', 'gtk_pegawai', 'sekolah']),
             users: new Set(['korwil_users', 'sekolah_users', 'sekolah']),
@@ -1250,7 +1250,7 @@
             state.loadingData = true;
             let initialSyncDone = false;
             const colBuckets = {};
-            const criticalCols = new Set(['gtk_pegawai', 'sekolah']);
+            const criticalCols = new Set(['gtk_pegawai', 'sekolah', 'kebutuhan_guru']);
             const criticalReadyPromises = [];
 
             queries.forEach(({ targetCol, bucketKey, q }) => {
@@ -2638,8 +2638,11 @@
             const tendikPNS = tendikList.filter(x => x.statusKepeg === 'PNS').length;
             const tendikPPPK = tendikList.filter(x => x.statusKepeg === 'PPPK').length;
             const tendikNonASN = tendikList.filter(x => x.statusKepeg !== 'PNS' && x.statusKepeg !== 'PPPK').length;
-            const totalDefisit = kebList.filter(k => (Number(k.sedia) - Number(k.butuh)) < 0).reduce((a, b) => a + Math.abs(Number(b.sedia) - Number(b.butuh)), 0);
-            const totalSurplus = kebList.filter(k => (Number(k.sedia) - Number(k.butuh)) > 0).reduce((a, b) => a + (Number(b.sedia) - Number(b.butuh)), 0);
+            const kebMetricsList = kebList.map(k => resolveKebutuhanRowMetrics(k));
+            const totalDefisit = kebMetricsList.reduce((sum, m) => sum + m.defisit, 0);
+            const totalSurplus = kebMetricsList.reduce((sum, m) => sum + m.surplus, 0);
+            const defisitMapelCount = kebMetricsList.filter(m => m.defisit > 0).length;
+            const surplusMapelCount = kebMetricsList.filter(m => m.surplus > 0).length;
             const skStats = computeStatusPenugasanStats(guruList);
             const skPct = (n) => skStats.total > 0 ? Math.round((n / skStats.total) * 100) : 0;
             const isSekolahRole = state.user.role === 'Sekolah';
@@ -2726,7 +2729,7 @@
                         ${kpiCard('Satuan Pendidikan', sekolahList.length, state.user.role === 'Korwil' ? 'Binaan Kec. ' + esc(state.user.kecamatan) : 'Terdata Aktif', '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"/></svg>', state.user.role === 'Korwil' ? 'binaan' : (isAdmin ? 'pemetaan' : 'dashboard'), sekolahBreakdownHTML)}
                         ${kpiCard('Total Pendidik / Guru', cntGuru, 'Rincian Status Kepegawaian', '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>', state.user.role === 'Korwil' ? 'binaan' : 'guru', renderBreakdownChips(guruPNS, guruPPPK, guruNonASN))}
                         ${kpiCard('Total Tendik', cntTendik, 'Operator, TU & Pustakawan', '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 13.255A23.931 23.931 0 0112 15c-3.183 0-6.22-.62-9-1.745M16 6V4a2 2 0 00-2-2h-4a2 2 0 00-2 2v2m4 6h.01M5 20h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>', state.user.role === 'Korwil' ? 'binaan' : 'tendik', renderBreakdownChips(tendikPNS, tendikPPPK, tendikNonASN))}
-                        ${kpiCard('Pengawas & Kepsek', cntPengawas + cntKepsek, state.user.role === 'Sekolah' ? `Pengawas: ${cntPengawas} | Kepsek: ${cntKepsek}` : `Pensiun ≤1 Thn: ${pensiunSoon} | Defisit: ${totalDefisit}`, '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>', state.user.role === 'Korwil' ? 'binaan' : (state.user.role === 'Sekolah' && cntPengawas > 0 && cntKepsek === 0 ? 'pengawas' : 'kepsek'))}
+                        ${kpiCard('Pengawas & Kepsek', cntPengawas + cntKepsek, state.user.role === 'Sekolah' ? (totalDefisit > 0 ? `Pengawas: ${cntPengawas} | Defisit: ${totalDefisit} Guru` : `Pengawas: ${cntPengawas} | Kepsek: ${cntKepsek}`) : `Pensiun ≤1 Thn: ${pensiunSoon} | Defisit: ${totalDefisit} Guru`, '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>', state.user.role === 'Korwil' ? 'binaan' : (state.user.role === 'Sekolah' && cntPengawas > 0 && cntKepsek === 0 ? 'pengawas' : 'kepsek'))}
                     </div>
                     <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-soft border border-slate-100">
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5">
@@ -2791,10 +2794,13 @@
                     </div>
                     <div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
                         <div class="lg:col-span-7 bg-white p-4 sm:p-5 rounded-2xl shadow-soft border border-slate-100 flex flex-col justify-between">
-                            <div class="flex items-center justify-between gap-2 mb-3">
-                                <div>
+                            <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
+                                <div class="min-w-0">
                                     <h3 class="text-sm sm:text-base font-extrabold text-[#1E103C]">Distribusi GTK &amp; Kebutuhan Guru</h3>
-                                    <p class="text-[11px] text-slate-400">Ringkasan data aktual SIGATIM</p>
+                                    <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                                        <button type="button" onclick="app.changeMenu('kebutuhan')" class="px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums transition ${totalDefisit > 0 ? 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-200' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'}">Defisit: ${totalDefisit} Guru${defisitMapelCount > 0 ? ` (${defisitMapelCount} Mapel)` : ''}</button>
+                                        ${totalSurplus > 0 ? `<button type="button" onclick="app.changeMenu('kebutuhan')" class="px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition">Surplus: +${totalSurplus} Guru (${surplusMapelCount} Mapel)</button>` : ''}
+                                    </div>
                                 </div>
                                 ${isAdmin ? `<button type="button" onclick="app.exportExcel('gtk')" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 flex-shrink-0"><span>&#8681;</span> Export Excel</button>` : ''}
                             </div>
@@ -2875,25 +2881,46 @@
                 }
                 destroyCharts();
                 if (barEl) {
+                    const barData = [cntGuru, cntTendik, cntKepsek, cntPengawas, totalDefisit, totalSurplus];
+                    const barValueLabelsPlugin = {
+                        id: 'sigatimBarValueLabels',
+                        afterDatasetsDraw(chart) {
+                            const { ctx } = chart;
+                            const meta = chart.getDatasetMeta(0);
+                            if (!meta || !meta.data) return;
+                            ctx.save();
+                            ctx.font = '700 10px Inter, system-ui, sans-serif';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'bottom';
+                            meta.data.forEach((bar, idx) => {
+                                const val = Number(barData[idx] || 0);
+                                ctx.fillStyle = idx === 4 && val > 0 ? '#DC2626' : '#334155';
+                                ctx.fillText(String(val), bar.x, bar.y - 4);
+                            });
+                            ctx.restore();
+                        }
+                    };
                     state.charts.bar = new Chart(barEl.getContext('2d'), {
                         type: 'bar',
                         data: {
                             labels: ['Guru', 'Tendik', 'Kepsek', 'Pengawas', 'Defisit', 'Surplus'],
                             datasets: [{
                                 label: 'Jumlah',
-                                data: [cntGuru, cntTendik, cntKepsek, cntPengawas, totalDefisit, totalSurplus],
+                                data: barData,
                                 backgroundColor: ['#5B21B6', '#10B981', '#2563EB', '#F59E0B', '#EF4444', '#8B5CF6'],
                                 borderRadius: 8,
                                 maxBarThickness: 32
                             }]
                         },
+                        plugins: [barValueLabelsPlugin],
                         options: {
                             responsive: true,
                             maintainAspectRatio: false,
                             animation: skipChartAnim ? false : undefined,
+                            layout: { padding: { top: 18 } },
                             plugins: { legend: { display: false } },
                             scales: {
-                                y: { beginAtZero: true, ticks: { precision: 0, font: { size: 10 } }, grid: { color: '#F1F5F9' } },
+                                y: { beginAtZero: true, suggestedMax: Math.max(4, ...barData), ticks: { precision: 0, font: { size: 10 } }, grid: { color: '#F1F5F9' } },
                                 x: { ticks: { font: { size: 10 } }, grid: { display: false } }
                             }
                         }
@@ -3709,6 +3736,29 @@
             return { total: matches.length, asn, nonAsn, names: matches.map(p => p.nama).filter(Boolean) };
         }
 
+        function resolveKebutuhanRowMetrics(k) {
+            const butuh = Math.max(0, Number(k?.butuh) || 0);
+            const useAuto = Boolean(k?.autoSyncGtk);
+            const liveGtk = countAvailableGtkForKebutuhan(k?.sekolah, k?.sekolahId, k?.npsn, k?.mapel);
+            const sedia = useAuto ? liveGtk.total : Math.max(0, Number(k?.sedia) || 0);
+            const asn = useAuto
+                ? liveGtk.asn
+                : (k?.sediaAsn !== undefined && k?.sediaAsn !== '' ? Number(k.sediaAsn) : (liveGtk.total === sedia ? liveGtk.asn : null));
+            const nonAsn = useAuto
+                ? liveGtk.nonAsn
+                : (k?.sediaNonAsn !== undefined && k?.sediaNonAsn !== '' ? Number(k.sediaNonAsn) : (liveGtk.total === sedia ? liveGtk.nonAsn : null));
+            const selisih = sedia - butuh;
+            return {
+                butuh,
+                sedia,
+                asn,
+                nonAsn,
+                selisih,
+                defisit: selisih < 0 ? Math.abs(selisih) : 0,
+                surplus: selisih > 0 ? selisih : 0
+            };
+        }
+
         function renderKebutuhanModule(container) {
             const role = state.user?.role;
             const isAdmin = role === 'Admin';
@@ -3752,6 +3802,10 @@
             const hasActiveFilter = (isAdmin && state.filterKecamatan !== 'SEMUA') || (!isSek && state.filterSekolah !== 'SEMUA') || (state.filterKebutuhanMapel && state.filterKebutuhanMapel !== 'SEMUA');
 
             const list = getFilteredKebutuhanList();
+            const listMetrics = list.map(d => resolveKebutuhanRowMetrics(d));
+            const filteredDefisit = listMetrics.reduce((sum, m) => sum + m.defisit, 0);
+            const filteredSurplus = listMetrics.reduce((sum, m) => sum + m.surplus, 0);
+            const filteredDefisitRows = listMetrics.filter(m => m.defisit > 0).length;
             const pageMeta = paginateList(list, 'kebutuhan');
             container.innerHTML = `
                 <div class="max-w-[1600px] mx-auto w-full space-y-4 fade-in">
@@ -3761,21 +3815,27 @@
                             <div><h2 class="text-base sm:text-lg font-extrabold text-[#1E103C]">Analisis Kebutuhan Guru</h2><p class="text-xs text-slate-500 mt-0.5">Kalkulator ABK Otomatis (Rombel &amp; Jam Mengajar &divide; 24 JP) &bull; Tersedia &minus; Ideal = Selisih (Defisit / Surplus).</p></div>
                             <div class="flex flex-wrap items-center gap-2">${renderJenjangPills()}${canEdit ? `<button type="button" onclick="app.openKebutuhanFormModal()" class="px-3.5 py-2 rounded-xl bg-sigatim-700 hover:bg-sigatim-800 text-white text-xs font-bold">+ Tambah Analisis</button>` : ''}</div>
                         </div>
-                        <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
-                            <span class="font-bold text-slate-500">Filter Kebutuhan:</span>
-                            ${isAdmin ? `<select onchange="app.setKecamatanFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-semibold text-slate-700 outline-none"><option value="SEMUA" ${state.filterKecamatan === 'SEMUA' ? 'selected' : ''}>Semua Kecamatan (18)</option>${DAFTAR_KECAMATAN.map(k => `<option value="${esc(k)}" ${state.filterKecamatan === k ? 'selected' : ''}>Kec. ${esc(k)}</option>`).join('')}</select>` : ''}
-                            ${!isSek ? `<select onchange="app.setSekolahFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-semibold text-slate-700 outline-none max-w-full sm:max-w-xs"><option value="SEMUA" ${state.filterSekolah === 'SEMUA' ? 'selected' : ''}>Semua Sekolah (${sekolahNames.length})</option>${sekolahNames.map(s => `<option value="${esc(s)}" ${state.filterSekolah === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>` : ''}
-                            <select onchange="app.setKebutuhanMapelFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-semibold text-slate-700 outline-none max-w-full sm:max-w-xs">
-                                <option value="SEMUA" ${(state.filterKebutuhanMapel || 'SEMUA') === 'SEMUA' ? 'selected' : ''}>Semua Jenis Guru / Mapel</option>
-                                <optgroup label="Kategori Jenis Guru">
-                                    <option value="__GURU_KELAS__" ${state.filterKebutuhanMapel === '__GURU_KELAS__' ? 'selected' : ''}>Guru Kelas</option>
-                                    <option value="__GURU_MAPEL__" ${state.filterKebutuhanMapel === '__GURU_MAPEL__' ? 'selected' : ''}>Guru Mapel / Lainnya (Non-Guru Kelas)</option>
-                                </optgroup>
-                                <optgroup label="Mata Pelajaran Spesifik">
-                                    ${specificMapels.map(m => `<option value="${esc(m)}" ${state.filterKebutuhanMapel === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
-                                </optgroup>
-                            </select>
-                            ${hasActiveFilter ? `<button type="button" onclick="app.resetKebutuhanFilters()" class="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 font-bold">Reset Filter</button>` : ''}
+                        <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-bold text-slate-500">Filter Kebutuhan:</span>
+                                ${isAdmin ? `<select onchange="app.setKecamatanFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-semibold text-slate-700 outline-none"><option value="SEMUA" ${state.filterKecamatan === 'SEMUA' ? 'selected' : ''}>Semua Kecamatan (18)</option>${DAFTAR_KECAMATAN.map(k => `<option value="${esc(k)}" ${state.filterKecamatan === k ? 'selected' : ''}>Kec. ${esc(k)}</option>`).join('')}</select>` : ''}
+                                ${!isSek ? `<select onchange="app.setSekolahFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-semibold text-slate-700 outline-none max-w-full sm:max-w-xs"><option value="SEMUA" ${state.filterSekolah === 'SEMUA' ? 'selected' : ''}>Semua Sekolah (${sekolahNames.length})</option>${sekolahNames.map(s => `<option value="${esc(s)}" ${state.filterSekolah === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>` : ''}
+                                <select onchange="app.setKebutuhanMapelFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white font-semibold text-slate-700 outline-none max-w-full sm:max-w-xs">
+                                    <option value="SEMUA" ${(state.filterKebutuhanMapel || 'SEMUA') === 'SEMUA' ? 'selected' : ''}>Semua Jenis Guru / Mapel</option>
+                                    <optgroup label="Kategori Jenis Guru">
+                                        <option value="__GURU_KELAS__" ${state.filterKebutuhanMapel === '__GURU_KELAS__' ? 'selected' : ''}>Guru Kelas</option>
+                                        <option value="__GURU_MAPEL__" ${state.filterKebutuhanMapel === '__GURU_MAPEL__' ? 'selected' : ''}>Guru Mapel / Lainnya (Non-Guru Kelas)</option>
+                                    </optgroup>
+                                    <optgroup label="Mata Pelajaran Spesifik">
+                                        ${specificMapels.map(m => `<option value="${esc(m)}" ${state.filterKebutuhanMapel === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+                                    </optgroup>
+                                </select>
+                                ${hasActiveFilter ? `<button type="button" onclick="app.resetKebutuhanFilters()" class="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 font-bold">Reset Filter</button>` : ''}
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                                <span class="px-2.5 py-1 rounded-lg tabular-nums ${filteredDefisit > 0 ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}">Total Kurang: ${filteredDefisit} Guru${filteredDefisitRows > 0 ? ` (${filteredDefisitRows} Mapel)` : ''}</span>
+                                ${filteredSurplus > 0 ? `<span class="px-2.5 py-1 rounded-lg tabular-nums bg-amber-50 text-amber-800 border border-amber-200">Surplus: +${filteredSurplus} Guru</span>` : ''}
+                            </div>
                         </div>
                     </div>
                     <div class="bg-white rounded-2xl shadow-soft border border-slate-100 overflow-hidden">
@@ -3784,7 +3844,8 @@
                                 <thead class="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase"><tr><th class="px-4 py-3 text-left">Sekolah</th><th class="px-4 py-3 text-left">Mata Pelajaran</th><th class="px-4 py-3 text-center">Jenjang</th><th class="px-4 py-3 text-center">Ideal</th><th class="px-4 py-3 text-center">Tersedia</th><th class="px-4 py-3 text-center">Selisih</th><th class="px-4 py-3 text-center">Status</th><th class="px-4 py-3 text-right">Aksi / Redistribusi</th></tr></thead>
                                 <tbody class="divide-y divide-slate-100">
                                     ${pageMeta.items.length ? pageMeta.items.map(d => {
-                                        const sel = Number(d.sedia) - Number(d.butuh);
+                                        const m = resolveKebutuhanRowMetrics(d);
+                                        const sel = m.selisih;
                                         const stCls = sel < 0 ? 'bg-red-100 text-red-700' : (sel > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700');
                                         let abkMeta = '';
                                         if (d.metodeHitung === 'rombel' && Number(d.jumlahRombel) > 0) {
@@ -3802,14 +3863,11 @@
                                         const alasanSub = d.manualOverride && d.alasanPenyesuaian
                                             ? `<div class="text-[10px] text-amber-700 italic truncate max-w-[260px]" title="${esc(d.alasanPenyesuaian)}">Ket: ${esc(d.alasanPenyesuaian)}</div>`
                                             : '';
-                                        const liveGtk = countAvailableGtkForKebutuhan(d.sekolah, d.sekolahId, d.npsn, d.mapel);
-                                        const asnCount = d.sediaAsn !== undefined && d.sediaAsn !== '' ? Number(d.sediaAsn) : (liveGtk.total === Number(d.sedia) ? liveGtk.asn : null);
-                                        const nonAsnCount = d.sediaNonAsn !== undefined && d.sediaNonAsn !== '' ? Number(d.sediaNonAsn) : (liveGtk.total === Number(d.sedia) ? liveGtk.nonAsn : null);
-                                        const sediaSub = (asnCount !== null && nonAsnCount !== null && (asnCount > 0 || nonAsnCount > 0))
-                                            ? `<div class="text-[10px] font-normal text-slate-400 whitespace-nowrap">${asnCount} ASN &bull; ${nonAsnCount} Non-ASN</div>`
+                                        const sediaSub = (m.asn !== null && m.nonAsn !== null && (m.asn > 0 || m.nonAsn > 0))
+                                            ? `<div class="text-[10px] font-normal text-slate-400 whitespace-nowrap">${m.asn} ASN &bull; ${m.nonAsn} Non-ASN</div>`
                                             : '';
-                                        return `<tr class="hover:bg-slate-50"><td class="px-4 py-3 font-bold text-slate-800">${esc(d.sekolah)}<div class="text-[10px] font-normal text-slate-400">Kec. ${esc(d.kecamatan || '-')}</div></td><td class="px-4 py-3 text-slate-700 font-medium"><div>${esc(d.mapel)}${manualBadge}</div>${abkMeta ? `<div class="text-[10px] font-normal text-slate-400">${abkMeta}</div>` : ''}${alasanSub}</td><td class="px-4 py-3 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${d.jenjang === 'SD' ? 'bg-sky-100 text-sky-700' : 'bg-purple-100 text-purple-700'}">${esc(d.jenjang)}</span></td><td class="px-4 py-3 text-center font-bold">${d.butuh}</td><td class="px-4 py-3 text-center font-bold">${d.sedia}${sediaSub}</td><td class="px-4 py-3 text-center font-extrabold ${sel < 0 ? 'text-red-600' : (sel > 0 ? 'text-amber-600' : 'text-emerald-600')}">${sel > 0 ? '+' + sel : sel}</td><td class="px-4 py-3 text-center"><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${stCls}">${sel < 0 ? 'KURANG' : (sel > 0 ? 'LEBIH' : 'SESUAI')}</span></td><td class="px-4 py-3 text-right whitespace-nowrap space-x-1">${sel < 0 && state.user.role === 'Admin' ? `<button type="button" data-id="${esc(d.id)}" onclick="app.openRedistribusiModal(this.dataset.id)" class="px-2.5 py-1 rounded-lg bg-sigatim-50 hover:bg-sigatim-100 text-sigatim-700 font-bold">Rekomendasi &rarr;</button>` : ''}${canEdit ? `<button type="button" data-id="${esc(d.id)}" onclick="app.openKebutuhanFormModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Edit</button><button type="button" data-id="${esc(d.id)}" onclick="app.deleteKebutuhan(this.dataset.id)" class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-bold">Hapus</button>` : ''}</td></tr>`;
-                                    }).join('') : '<tr><td colspan="8" class="px-4 py-10 text-center text-slate-400">Belum ada data analisis kebutuhan guru.</td></tr>'}
+                                        return `<tr class="hover:bg-slate-50"><td class="px-4 py-3 font-bold text-slate-800">${esc(d.sekolah)}<div class="text-[10px] font-normal text-slate-400">Kec. ${esc(d.kecamatan || '-')}</div></td><td class="px-4 py-3 text-slate-700 font-medium"><div>${esc(d.mapel)}${manualBadge}</div>${abkMeta ? `<div class="text-[10px] font-normal text-slate-400">${abkMeta}</div>` : ''}${alasanSub}</td><td class="px-4 py-3 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${d.jenjang === 'SD' ? 'bg-sky-100 text-sky-700' : 'bg-purple-100 text-purple-700'}">${esc(d.jenjang)}</span></td><td class="px-4 py-3 text-center font-bold">${m.butuh}</td><td class="px-4 py-3 text-center font-bold">${m.sedia}${sediaSub}</td><td class="px-4 py-3 text-center font-extrabold ${sel < 0 ? 'text-red-600' : (sel > 0 ? 'text-amber-600' : 'text-emerald-600')}">${sel > 0 ? '+' + sel : sel}</td><td class="px-4 py-3 text-center"><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${stCls}">${sel < 0 ? 'KURANG' : (sel > 0 ? 'LEBIH' : 'SESUAI')}</span></td><td class="px-4 py-3 text-right whitespace-nowrap space-x-1">${sel < 0 && state.user.role === 'Admin' ? `<button type="button" data-id="${esc(d.id)}" onclick="app.openRedistribusiModal(this.dataset.id)" class="px-2.5 py-1 rounded-lg bg-sigatim-50 hover:bg-sigatim-100 text-sigatim-700 font-bold">Rekomendasi &rarr;</button>` : ''}${canEdit ? `<button type="button" data-id="${esc(d.id)}" onclick="app.openKebutuhanFormModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Edit</button><button type="button" data-id="${esc(d.id)}" onclick="app.deleteKebutuhan(this.dataset.id)" class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-bold">Hapus</button>` : ''}</td></tr>`;
+                                    }).join('') : '<tr><td colspan="8" class="px-4 py-10 text-center text-slate-400">Belum ada data analisis kebutuhan guru yang sesuai filter.</td></tr>'}
                                 </tbody>
                             </table>
                         </div>
@@ -3863,12 +3921,12 @@
 
             const totalSekKab = (state.data.sekolah || []).length;
             const totalGtkKab = (state.data.gtk_pegawai || []).length;
-            const totalDefisitKab = (state.data.kebutuhan_guru || []).filter(k => (Number(k.sedia) - Number(k.butuh)) < 0).reduce((a, b) => a + Math.abs(Number(b.sedia) - Number(b.butuh)), 0);
+            const totalDefisitKab = (state.data.kebutuhan_guru || []).reduce((sum, k) => sum + resolveKebutuhanRowMetrics(k).defisit, 0);
             const kecStats = DAFTAR_KECAMATAN.map(kec => ({
                 kec,
                 jmlSek: (state.data.sekolah || []).filter(s => s.kecamatan === kec).length,
                 jmlGtk: (state.data.gtk_pegawai || []).filter(p => p.kecamatan === kec).length,
-                defisit: (state.data.kebutuhan_guru || []).filter(k => k.kecamatan === kec && (Number(k.sedia) - Number(k.butuh)) < 0).reduce((a, b) => a + Math.abs(Number(b.sedia) - Number(b.butuh)), 0)
+                defisit: (state.data.kebutuhan_guru || []).filter(k => k.kecamatan === kec).reduce((sum, k) => sum + resolveKebutuhanRowMetrics(k).defisit, 0)
             }));
             const filteredKec = kecStats.filter(item => (!q || item.kec.toLowerCase().includes(q)) && (state.pemetaanFilter === 'SEMUA' || (state.pemetaanFilter === 'DEFISIT' && item.defisit > 0) || (state.pemetaanFilter === 'TERDATA' && (item.jmlSek > 0 || item.jmlGtk > 0))));
             const kecTableMeta = paginateList(filteredKec, 'pemetaan_kec_table');
@@ -5789,15 +5847,17 @@
             openRedistribusiModal(defisitId) {
                 const target = (state.data.kebutuhan_guru || []).find(x => x.id === defisitId);
                 if (!target) return;
+                const targetMetrics = resolveKebutuhanRowMetrics(target);
                 const targetMapelNorm = normalizeMapelKey(target.mapel);
                 const surplusList = (state.data.kebutuhan_guru || [])
-                    .filter(x => (Number(x.sedia) - Number(x.butuh)) > 0 && x.id !== target.id)
+                    .map(x => ({ item: x, metrics: resolveKebutuhanRowMetrics(x) }))
+                    .filter(entry => entry.metrics.surplus > 0 && entry.item.id !== target.id)
                     .sort((a, b) => {
-                        const aMatch = (normalizeMapelKey(a.mapel) === targetMapelNorm && a.jenjang === target.jenjang) ? 1 : 0;
-                        const bMatch = (normalizeMapelKey(b.mapel) === targetMapelNorm && b.jenjang === target.jenjang) ? 1 : 0;
+                        const aMatch = (normalizeMapelKey(a.item.mapel) === targetMapelNorm && a.item.jenjang === target.jenjang) ? 1 : 0;
+                        const bMatch = (normalizeMapelKey(b.item.mapel) === targetMapelNorm && b.item.jenjang === target.jenjang) ? 1 : 0;
                         return bMatch - aMatch;
                     });
-                openModal(`<div class="px-5 py-4 bg-sigatim-900 text-white flex justify-between items-center"><div><h3 class="font-extrabold text-sm">Rekomendasi Redistribusi Guru</h3><p class="text-[11px] text-amber-300">Tujuan: ${esc(target.sekolah)} (Kurang ${Math.abs(target.sedia - target.butuh)} Guru ${esc(target.mapel)})</p></div><button type="button" onclick="app.closeModal()" class="text-xl font-bold">&times;</button></div><div class="p-5 space-y-2.5 overflow-y-auto text-xs">${surplusList.length ? surplusList.map(s => { const sameMapel = normalizeMapelKey(s.mapel) === targetMapelNorm && s.jenjang === target.jenjang; return `<div class="p-3 rounded-xl ${sameMapel ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'} border flex items-center justify-between gap-2"><div><div class="font-bold text-slate-800">${esc(s.sekolah)} ${sameMapel ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold">Mapel Cocok</span>' : ''}</div><div class="text-[11px] text-emerald-700 font-semibold">Surplus +${Number(s.sedia) - Number(s.butuh)} Guru (${esc(s.mapel)} &bull; ${esc(s.jenjang)})</div></div><button type="button" data-asal="${esc(s.sekolah)}" data-tujuan="${esc(target.sekolah)}" data-mapel="${esc(target.mapel)}" onclick="app.openMutasiFormModal(this.dataset.asal, this.dataset.tujuan, this.dataset.mapel)" class="px-3 py-1.5 rounded-lg bg-sigatim-700 text-white font-bold flex-shrink-0">Buat Usulan Mutasi &rarr;</button></div>`; }).join('') : '<div class="text-center text-slate-400 py-4">Belum ditemukan sekolah surplus guru.</div>'}</div>`, 'max-w-lg');
+                openModal(`<div class="px-5 py-4 bg-sigatim-900 text-white flex justify-between items-center"><div><h3 class="font-extrabold text-sm">Rekomendasi Redistribusi Guru</h3><p class="text-[11px] text-amber-300">Tujuan: ${esc(target.sekolah)} (Kurang ${targetMetrics.defisit} Guru ${esc(target.mapel)})</p></div><button type="button" onclick="app.closeModal()" class="text-xl font-bold">&times;</button></div><div class="p-5 space-y-2.5 overflow-y-auto text-xs">${surplusList.length ? surplusList.map(({ item: s, metrics: sm }) => { const sameMapel = normalizeMapelKey(s.mapel) === targetMapelNorm && s.jenjang === target.jenjang; return `<div class="p-3 rounded-xl ${sameMapel ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-200'} border flex items-center justify-between gap-2"><div><div class="font-bold text-slate-800">${esc(s.sekolah)} ${sameMapel ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold">Mapel Cocok</span>' : ''}</div><div class="text-[11px] text-emerald-700 font-semibold">Surplus +${sm.surplus} Guru (${esc(s.mapel)} &bull; ${esc(s.jenjang)})</div></div><button type="button" data-asal="${esc(s.sekolah)}" data-tujuan="${esc(target.sekolah)}" data-mapel="${esc(target.mapel)}" onclick="app.openMutasiFormModal(this.dataset.asal, this.dataset.tujuan, this.dataset.mapel)" class="px-3 py-1.5 rounded-lg bg-sigatim-700 text-white font-bold flex-shrink-0">Buat Usulan Mutasi &rarr;</button></div>`; }).join('') : '<div class="text-center text-slate-400 py-4">Belum ditemukan sekolah surplus guru.</div>'}</div>`, 'max-w-lg');
             },
 
             // --- MUTASI (ASN & NON ASN - LINTAS KECAMATAN) ---
@@ -6555,25 +6615,28 @@
                 if (key === 'pensiun') {
                     return getFilteredPensiunList().map((p, i) => ({ No: i + 1, Nama: p.nama, NIP: String(p.nip || '-'), Kategori: (p.type || '').toUpperCase(), Sekolah: p.sekolah, Tanggal_Lahir: formatDateID(p.effectiveBirthDate), Sumber_Data: p.birthSource, Usia_BUP: `${p.bupUsia} Tahun`, TMT_Pensiun: p.tmtPensiunLabel, Sisa_Waktu: p.sisaWaktuLabel, Status_Pensiun: p.statusPensiun }));
                 }
-                return getFilteredKebutuhanList().map((k, i) => ({
-                    No: i + 1,
-                    Sekolah: k.sekolah,
-                    Kecamatan: k.kecamatan,
-                    Jenjang: k.jenjang,
-                    Mapel: k.mapel,
-                    Metode_Hitung: k.metodeHitung === 'rombel' ? 'Rombel (1:1)' : (k.metodeHitung === 'bk' ? 'BK (1:150 Siswa)' : (k.metodeHitung === 'jam' ? 'Jam Mengajar (÷24 JP)' : 'Manual')),
-                    Jml_Rombel: k.jumlahRombel ?? '-',
-                    JP_Per_Rombel: k.jpPerRombel ?? '-',
-                    Total_JTM: k.totalJam ?? '-',
-                    Jml_Siswa_BK: k.metodeHitung === 'bk' ? (k.jumlahSiswa ?? 0) : '-',
-                    Ideal: k.butuh,
-                    Tersedia: k.sedia,
-                    Tersedia_ASN: k.sediaAsn !== undefined && k.sediaAsn !== '' ? k.sediaAsn : '-',
-                    Tersedia_Non_ASN: k.sediaNonAsn !== undefined && k.sediaNonAsn !== '' ? k.sediaNonAsn : '-',
-                    Selisih: Number(k.sedia) - Number(k.butuh),
-                    Penyesuaian_Manual: k.manualOverride ? 'Ya' : 'Tidak',
-                    Catatan_Penyesuaian: k.alasanPenyesuaian || '-'
-                }));
+                return getFilteredKebutuhanList().map((k, i) => {
+                    const m = resolveKebutuhanRowMetrics(k);
+                    return {
+                        No: i + 1,
+                        Sekolah: k.sekolah,
+                        Kecamatan: k.kecamatan,
+                        Jenjang: k.jenjang,
+                        Mapel: k.mapel,
+                        Metode_Hitung: k.metodeHitung === 'rombel' ? 'Rombel (1:1)' : (k.metodeHitung === 'bk' ? 'BK (1:150 Siswa)' : (k.metodeHitung === 'jam' ? 'Jam Mengajar (÷24 JP)' : 'Manual')),
+                        Jml_Rombel: k.jumlahRombel ?? '-',
+                        JP_Per_Rombel: k.jpPerRombel ?? '-',
+                        Total_JTM: k.totalJam ?? '-',
+                        Jml_Siswa_BK: k.metodeHitung === 'bk' ? (k.jumlahSiswa ?? 0) : '-',
+                        Ideal: m.butuh,
+                        Tersedia: m.sedia,
+                        Tersedia_ASN: m.asn !== null ? m.asn : '-',
+                        Tersedia_Non_ASN: m.nonAsn !== null ? m.nonAsn : '-',
+                        Selisih: m.selisih,
+                        Penyesuaian_Manual: k.manualOverride ? 'Ya' : 'Tidak',
+                        Catatan_Penyesuaian: k.alasanPenyesuaian || '-'
+                    };
+                });
             },
             exportExcel(key) {
                 if (state.user?.role !== 'Admin') { showToast('Fitur Export Excel hanya untuk Admin Dinas.', 'warning'); return; }

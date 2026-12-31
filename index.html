@@ -13,7 +13,6 @@
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
-    <link rel="preconnect" href="https://firebasestorage.googleapis.com" crossorigin>
     <link rel="preconnect" href="https://i.ibb.co.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -156,8 +155,8 @@
         const APP_VERSION = '1.2.0';
         const IS_PREVIEW = false; // Ubah ke false saat deploy produksi
 
-        // Mode Penyimpanan: 100% Firebase (Auth + Cloud Firestore + Firebase Storage)
-        const STORAGE_PROVIDER = "firebase_storage";
+        // Mode Penyimpanan: 100% Firebase Spark Gratis (Auth + Cloud Firestore saja — tanpa Firebase Storage & tanpa Google Drive)
+        const STORAGE_PROVIDER = "firestore_spark";
 
         // Konfigurasi proyek Firebase 'sigatim' (batasi HTTP referrer di Google Cloud Console)
         const firebaseConfig = {
@@ -268,12 +267,16 @@
                 !String(firebaseConfig.projectId).includes('PROJECT_ID');
         }
 
+        function isFirestoreSparkReady() {
+            return Boolean(isFirebaseConfigReady());
+        }
+
+        function isGasDriveConfigured() {
+            return isFirestoreSparkReady();
+        }
+
         function isFirebaseStorageConfigured() {
-            return Boolean(
-                isFirebaseConfigReady() &&
-                firebaseConfig?.storageBucket &&
-                !String(firebaseConfig.storageBucket).includes('PROJECT_ID')
-            );
+            return isFirestoreSparkReady();
         }
 
         function isValidAuthEmail(email) {
@@ -354,34 +357,11 @@
         }
 
         async function ensureFirebaseStorage() {
-            if (IS_PREVIEW) return null;
-            await initFirebaseIfProduction();
-            if (!fbApp) return null;
-            if (fbStorage) return fbStorage;
-            if (fbStorageInitPromise) return fbStorageInitPromise;
-            fbStorageInitPromise = (async () => {
-                try {
-                    const stMod = await import('https://www.gstatic.com/firebasejs/10.8.0/firebase-storage.js');
-                    fbMod = { ...(fbMod || {}), ...stMod };
-                    fbStorage = fbMod.getStorage(fbApp);
-                    return fbStorage;
-                } catch (err) {
-                    fbStorageInitPromise = null;
-                    console.error('Gagal memuat Firebase Storage SDK:', err);
-                    return null;
-                }
-            })();
-            return fbStorageInitPromise;
+            return null;
         }
 
         function prefetchFirebaseStorageIdle() {
-            if (IS_PREVIEW || fbStorage || fbStorageInitPromise) return;
-            const run = () => { ensureFirebaseStorage().catch(() => {}); };
-            if (typeof window.requestIdleCallback === 'function') {
-                window.requestIdleCallback(run, { timeout: 2500 });
-            } else {
-                setTimeout(run, 1200);
-            }
+            // Tidak memuat Firebase Storage SDK (100% Firebase Spark: Auth + Cloud Firestore saja)
         }
 
         async function provisionAuthUserIfProduction(authEmail, password, profilePayload) {
@@ -654,9 +634,30 @@
             return /^https?:\/\//i.test(String(url || '').trim());
         }
 
+        function isSafeImageDataUrl(url) {
+            return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(String(url || '').trim());
+        }
+
+        function isSafeDocDataUrl(url) {
+            return /^data:(application\/pdf|image\/(jpeg|jpg|png|webp)|application\/msword|application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet)|application\/vnd\.ms-excel);base64,[A-Za-z0-9+/=\s]+$/i.test(String(url || '').trim());
+        }
+
+        function isFirestoreFileUrl(url) {
+            return /^firestore-file:\/\/[a-zA-Z0-9_-]{8,120}$/.test(String(url || '').trim());
+        }
+
+        function extractFirestoreFileId(refOrUrl) {
+            const raw = String(refOrUrl || '').trim();
+            if (!raw) return '';
+            if (raw.startsWith('firestore-file://')) return raw.slice('firestore-file://'.length).trim();
+            if (raw.startsWith('fs:')) return raw.slice(3).trim();
+            if (/^fb_[a-zA-Z0-9_-]{6,100}$/.test(raw)) return raw;
+            return '';
+        }
+
         function isSafePreviewUrl(url) {
             const val = String(url || '').trim();
-            return isSafeHttpUrl(val) || val.startsWith('blob:');
+            return isSafeHttpUrl(val) || val.startsWith('blob:') || isSafeDocDataUrl(val) || isFirestoreFileUrl(val);
         }
 
         function extractDriveFileId(url) {
@@ -717,6 +718,76 @@
                     resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : '');
                 };
                 reader.onerror = () => reject(new Error('Gagal membaca berkas sebelum diunggah.'));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function base64ToBlob(base64, mimeType = 'application/octet-stream') {
+            const cleanB64 = String(base64 || '').replace(/\s+/g, '');
+            const byteChars = atob(cleanB64);
+            const len = byteChars.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) bytes[i] = byteChars.charCodeAt(i);
+            return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+        }
+
+        function dataUrlToBlobUrl(dataUrl, fallbackMime = 'application/octet-stream') {
+            const s = String(dataUrl || '').trim();
+            const m = s.match(/^data:([^;]+);base64,([\s\S]+)$/i);
+            if (!m) return '';
+            const blob = base64ToBlob(m[2], m[1] || fallbackMime);
+            return trackTempBlobUrl(URL.createObjectURL(blob));
+        }
+
+        function compressImageToDataUrl(file, { maxDim = 400, quality = 0.8, preservePng = false, maxChars = 260000 } = {}) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+                reader.onload = () => {
+                    const img = new Image();
+                    img.onerror = () => reject(new Error('File gambar rusak atau format tidak didukung browser.'));
+                    img.onload = () => {
+                        try {
+                            const isPng = preservePng && String(file?.type || '').toLowerCase() === 'image/png';
+                            const attempt = (limitDim, q, usePng) => {
+                                let w = img.naturalWidth || img.width || 1;
+                                let h = img.naturalHeight || img.height || 1;
+                                if (w > limitDim || h > limitDim) {
+                                    const ratio = Math.min(limitDim / w, limitDim / h);
+                                    w = Math.max(1, Math.round(w * ratio));
+                                    h = Math.max(1, Math.round(h * ratio));
+                                }
+                                const canvas = document.createElement('canvas');
+                                canvas.width = w;
+                                canvas.height = h;
+                                const ctx = canvas.getContext('2d');
+                                if (!ctx) throw new Error('Canvas browser tidak tersedia.');
+                                if (!usePng) {
+                                    ctx.fillStyle = '#ffffff';
+                                    ctx.fillRect(0, 0, w, h);
+                                }
+                                ctx.drawImage(img, 0, 0, w, h);
+                                const mime = usePng ? 'image/png' : 'image/jpeg';
+                                const dataUrl = usePng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', q);
+                                return { dataUrl, mime };
+                            };
+                            let res = attempt(maxDim, quality, isPng);
+                            if (res.dataUrl.length > maxChars && isPng) {
+                                res = attempt(Math.round(maxDim * 0.72), quality, true);
+                            }
+                            if (res.dataUrl.length > maxChars) {
+                                res = attempt(Math.min(maxDim, 640), Math.max(0.62, quality - 0.14), false);
+                            }
+                            const commaIdx = res.dataUrl.indexOf(',');
+                            const base64 = commaIdx >= 0 ? res.dataUrl.slice(commaIdx + 1) : '';
+                            const approxBytes = Math.round((base64.length * 3) / 4);
+                            resolve({ dataUrl: res.dataUrl, base64, mime: res.mime, size: approxBytes });
+                        } catch (err) {
+                            reject(err);
+                        }
+                    };
+                    img.src = String(reader.result || '');
+                };
                 reader.readAsDataURL(file);
             });
         }
@@ -1686,7 +1757,10 @@
             } catch (_) {}
         }
 
-        // Upload aman langsung ke Firebase Storage (terintegrasi Firebase Auth & Storage Rules)
+        const FIRESTORE_CHUNK_CHARS = 650000; // ~650 KB per dokumen (aman di bawah batas 1 MiB Firestore Spark)
+        const INLINE_FALLBACK_MAX_CHARS = 580000; // ~430 KB biner fallback instan bila aturan koleksi file_blobs belum dipublish
+
+        // Upload 100% Firebase Spark (Auth + Cloud Firestore saja — tanpa Firebase Storage & tanpa Google Drive)
         async function uploadBerkasFile(file, folderKey, photoOnly = false, allowOfficeDocs = false, meta = {}) {
             if (!file) return null;
             validateUploadFile(file, photoOnly, allowOfficeDocs);
@@ -1694,9 +1768,9 @@
             if (IS_PREVIEW) {
                 return { name: file.name, url: URL.createObjectURL(file), size: file.size, type: resolvedMime };
             }
-            await ensureFirebaseStorage();
-            if (!isFirebaseStorageConfigured() || !fbStorage || !fbMod) {
-                throw new Error('Konfigurasi Firebase Storage (storageBucket) belum aktif di firebaseConfig.');
+            await initFirebaseIfProduction();
+            if (!isFirestoreSparkReady() || !fbDb || !fbMod) {
+                throw new Error('Koneksi Firestore Spark belum siap. Periksa konfigurasi Firebase.');
             }
             const currentUser = fbAuth?.currentUser;
             if (!currentUser) {
@@ -1704,19 +1778,60 @@
             }
 
             const safeFolder = sanitizeStorageSegment(folderKey || 'umum', 'umum');
-            const safeSubParts = String(meta.subFolder || '')
-                .split('/')
-                .map(s => sanitizeStorageSegment(s, ''))
-                .filter(Boolean);
-            const safeName = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 
-            const isPublicAsset = safeFolder === 'app_settings';
-            const pathParts = isPublicAsset
-                ? ['sigatim', 'public', safeFolder, ...safeSubParts, safeName]
-                : ['sigatim', 'berkas', safeFolder, ...safeSubParts, safeName];
-            const storagePath = pathParts.join('/');
+            // 1. Foto Profil GTK -> Kompresi ringan (~15-25 KB) langsung di dokumen GTK agar tampil instan (0 ms)
+            if (safeFolder === 'foto_profil_gtk') {
+                const compressed = await compressImageToDataUrl(file, { maxDim: 360, quality: 0.78, preservePng: false, maxChars: 95000 });
+                return {
+                    name: file.name,
+                    url: compressed.dataUrl,
+                    viewUrl: compressed.dataUrl,
+                    downloadUrl: compressed.dataUrl,
+                    firestoreFileId: '',
+                    driveFileId: '',
+                    storagePath: '',
+                    size: compressed.size,
+                    type: compressed.mime
+                };
+            }
 
-            const customMetadata = {
+            // 2. Logo Halaman Beranda -> Kompresi tajam (jaga transparansi PNG) langsung di app_settings/public
+            if (safeFolder === 'app_settings') {
+                const compressed = await compressImageToDataUrl(file, { maxDim: 760, quality: 0.85, preservePng: true, maxChars: 240000 });
+                return {
+                    name: file.name,
+                    url: compressed.dataUrl,
+                    viewUrl: compressed.dataUrl,
+                    downloadUrl: compressed.dataUrl,
+                    firestoreFileId: '',
+                    driveFileId: '',
+                    storagePath: '',
+                    size: compressed.size,
+                    type: compressed.mime
+                };
+            }
+
+            // 3. Berkas Dokumen (SK, Sertifikat, TKD, Lapor Bulan, Mutasi) -> Kompresi gambar bila foto, lalu simpan chunked di koleksi Firestore `file_blobs`
+            let base64Data = '';
+            let finalMime = resolvedMime;
+            let finalSize = file.size;
+            if (resolvedMime.startsWith('image/')) {
+                const compressed = await compressImageToDataUrl(file, { maxDim: 1400, quality: 0.8, preservePng: false, maxChars: 520000 });
+                base64Data = compressed.base64;
+                finalMime = compressed.mime;
+                finalSize = compressed.size;
+            } else {
+                base64Data = await fileToBase64(file);
+            }
+
+            const chunks = [];
+            for (let i = 0; i < base64Data.length; i += FIRESTORE_CHUNK_CHARS) {
+                chunks.push(base64Data.slice(i, i + FIRESTORE_CHUNK_CHARS));
+            }
+            if (!chunks.length) throw new Error('Berkas kosong tidak dapat diunggah.');
+
+            const fileId = `fb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+            const baseMeta = {
                 uid: String(currentUser.uid || ''),
                 role: String(state.user?.role || ''),
                 folderKey: safeFolder,
@@ -1724,61 +1839,123 @@
                 npsn: String(cleanSchoolKey(meta.npsn || (state.user?.role === 'Sekolah' ? state.user.npsn : ''))),
                 sekolah: String(meta.sekolah || (state.user?.role === 'Sekolah' ? state.user.sekolahNama : '') || ''),
                 kecamatan: String(meta.kecamatan || (state.user?.role !== 'Admin' ? state.user?.kecamatan : '') || ''),
-                originalName: String(file.name || safeName)
+                name: String(file.name || 'dokumen'),
+                type: finalMime,
+                size: finalSize,
+                totalChunks: chunks.length,
+                createdAtMs: Date.now()
             };
 
             try {
-                const storageRef = fbMod.ref(fbStorage, storagePath);
-                await fbMod.uploadBytes(storageRef, file, {
-                    contentType: resolvedMime,
-                    customMetadata
-                });
-                const downloadUrl = await fbMod.getDownloadURL(storageRef);
+                await Promise.all(chunks.map((chunkStr, idx) => {
+                    const docId = idx === 0 ? fileId : `${fileId}_c${idx}`;
+                    return fbMod.setDoc(fbMod.doc(fbDb, 'file_blobs', docId), {
+                        ...baseMeta,
+                        fileId,
+                        chunkIndex: idx,
+                        data: chunkStr
+                    });
+                }));
+                const fsUrl = `firestore-file://${fileId}`;
                 return {
                     name: file.name,
-                    url: downloadUrl,
-                    viewUrl: downloadUrl,
-                    downloadUrl: downloadUrl,
-                    storagePath,
-                    driveFileId: storagePath,
-                    size: file.size,
-                    type: resolvedMime
+                    url: fsUrl,
+                    viewUrl: fsUrl,
+                    downloadUrl: fsUrl,
+                    firestoreFileId: fileId,
+                    driveFileId: fsUrl,
+                    storagePath: fsUrl,
+                    size: finalSize,
+                    type: finalMime
                 };
             } catch (err) {
                 const code = err?.code || '';
-                if (code === 'storage/unauthorized') {
-                    throw new Error('Akses ditolak oleh Firebase Storage Rules. Pastikan Storage Rules terbaru sudah dipublish di Firebase Console.');
+                const msgLow = String(err?.message || '').toLowerCase();
+                const isPermDenied = code === 'permission-denied' || msgLow.includes('missing or insufficient permissions');
+                if (isPermDenied) {
+                    if (base64Data.length <= INLINE_FALLBACK_MAX_CHARS) {
+                        const inlineUrl = `data:${finalMime};base64,${base64Data}`;
+                        return {
+                            name: file.name,
+                            url: inlineUrl,
+                            viewUrl: inlineUrl,
+                            downloadUrl: inlineUrl,
+                            firestoreFileId: '',
+                            driveFileId: '',
+                            storagePath: '',
+                            size: finalSize,
+                            type: finalMime
+                        };
+                    }
+                    throw new Error('Unggah berkas besar (>430 KB) memerlukan aturan koleksi file_blobs di Firestore Rules. Buka Pengaturan -> Security Rules Firebase, salin lalu Publish Firestore Rules terbaru.');
                 }
-                if (code === 'storage/bucket-not-found' || code === 'storage/project-not-found') {
-                    throw new Error('Bucket Firebase Storage belum diaktifkan di Firebase Console (menu Build -> Storage).');
+                throw new Error('Gagal menyimpan berkas ke Firestore: ' + (err?.message || 'Kesalahan jaringan'));
+            }
+        }
+
+        async function loadFirestoreFileBlob(fileIdOrUrl) {
+            const fileId = extractFirestoreFileId(fileIdOrUrl);
+            if (!fileId) throw new Error('ID berkas Firestore tidak valid.');
+            await initFirebaseIfProduction();
+            if (!fbDb || !fbMod) throw new Error('Koneksi Firestore belum siap.');
+            const masterSnap = await fbMod.getDoc(fbMod.doc(fbDb, 'file_blobs', fileId));
+            if (!masterSnap.exists()) throw new Error('Berkas tidak ditemukan atau sudah dihapus dari Firestore.');
+            const master = masterSnap.data() || {};
+            const totalChunks = Math.max(1, Number(master.totalChunks) || 1);
+            const parts = [String(master.data || '')];
+            if (totalChunks > 1) {
+                const restSnaps = await Promise.all(
+                    Array.from({ length: totalChunks - 1 }, (_, i) => fbMod.getDoc(fbMod.doc(fbDb, 'file_blobs', `${fileId}_c${i + 1}`)))
+                );
+                restSnaps.forEach(s => {
+                    if (!s.exists()) throw new Error('Sebagian potongan berkas tidak lengkap di Firestore.');
+                    parts.push(String(s.data()?.data || ''));
+                });
+            }
+            const mimeType = master.type || 'application/octet-stream';
+            const blob = base64ToBlob(parts.join(''), mimeType);
+            const blobUrl = trackTempBlobUrl(URL.createObjectURL(blob));
+            return {
+                blob,
+                blobUrl,
+                name: master.name || 'Dokumen',
+                type: mimeType,
+                size: master.size || blob.size
+            };
+        }
+
+        async function deleteFirestoreFileAuthorized(fileRefOrId, ownerMeta = {}) {
+            const role = state.user?.role;
+            if (IS_PREVIEW || !fileRefOrId || (role !== 'Admin' && role !== 'Sekolah')) return;
+            if (role === 'Sekolah' && !isCurrentSchoolMatch(ownerMeta.sekolahId, ownerMeta.npsn, ownerMeta.sekolah)) return;
+            const fileId = extractFirestoreFileId(fileRefOrId);
+            if (!fileId) return;
+            try {
+                await initFirebaseIfProduction();
+                if (!fbDb || !fbMod) return;
+                const masterRef = fbMod.doc(fbDb, 'file_blobs', fileId);
+                const masterSnap = await fbMod.getDoc(masterRef);
+                const totalChunks = masterSnap.exists() ? Math.max(1, Number(masterSnap.data()?.totalChunks) || 1) : 1;
+                const refs = [masterRef];
+                for (let i = 1; i < totalChunks; i++) {
+                    refs.push(fbMod.doc(fbDb, 'file_blobs', `${fileId}_c${i}`));
                 }
-                throw new Error('Gagal mengunggah berkas ke Firebase Storage: ' + (err?.message || 'Kesalahan jaringan'));
+                await Promise.all(refs.map(r => fbMod.deleteDoc(r).catch(() => {})));
+            } catch (err) {
+                console.warn('Pembersihan berkas Firestore lama dilewati:', err?.message || err);
             }
         }
 
         async function deleteStorageFileAuthorized(fileRefOrPath, ownerMeta = {}) {
-            const role = state.user?.role;
-            if (IS_PREVIEW || !fileRefOrPath || (role !== 'Admin' && role !== 'Sekolah') || !isFirebaseStorageConfigured()) return;
-            if (role === 'Sekolah' && !isCurrentSchoolMatch(ownerMeta.sekolahId, ownerMeta.npsn, ownerMeta.sekolah)) return;
-            const storagePath = extractFirebaseStoragePath(fileRefOrPath);
-            if (!storagePath) return; // Abaikan ID Google Drive lama tanpa error
-            try {
-                await ensureFirebaseStorage();
-                if (!fbStorage || !fbMod) return;
-                await fbMod.deleteObject(fbMod.ref(fbStorage, storagePath));
-            } catch (err) {
-                if (err?.code !== 'storage/object-not-found') {
-                    console.warn('Pembersihan berkas Firebase Storage lama dilewati:', err?.message || err);
-                }
-            }
+            return deleteFirestoreFileAuthorized(fileRefOrPath, ownerMeta);
         }
 
         async function deleteDriveFileAuthorized(fileRefOrPath, ownerMeta = {}) {
-            return deleteStorageFileAuthorized(fileRefOrPath, ownerMeta);
+            return deleteFirestoreFileAuthorized(fileRefOrPath, ownerMeta);
         }
 
         async function deleteDriveFileIfAdmin(fileRefOrPath, ownerMeta = {}) {
-            return deleteStorageFileAuthorized(fileRefOrPath, ownerMeta);
+            return deleteFirestoreFileAuthorized(fileRefOrPath, ownerMeta);
         }
 
         // =========================================================================
@@ -4105,17 +4282,18 @@
                 return;
             }
             const currentWelcomeLogo = toDriveImageUrl(state.appSettings.logoWelcomeUrl || DEFAULT_LOGO_SIGATIM, 1000);
+            const urlInputVal = currentWelcomeLogo.startsWith('data:') ? '' : currentWelcomeLogo;
             const driveReadyBadge = IS_PREVIEW
                 ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">Mode Demo</span>'
-                : (isFirebaseStorageConfigured()
-                    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Firebase Storage Terhubung</span>'
-                    : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700">Storage Bucket Belum Diisi</span>');
+                : (isFirestoreSparkReady()
+                    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Firebase Spark (Gratis) Aktif</span>'
+                    : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700">Konfigurasi Firebase Belum Diisi</span>');
             container.innerHTML = `
                 <div class="max-w-[1600px] mx-auto w-full space-y-4 fade-in">
                     <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-soft border border-slate-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                         <div>
                             <div class="flex flex-wrap items-center gap-2"><h2 class="text-base sm:text-lg font-extrabold text-[#1E103C]">Pengaturan Tampilan Beranda &amp; Keamanan</h2><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Kunci Terbuka</span><span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sigatim-50 text-sigatim-700">v${esc(APP_VERSION)}</span>${driveReadyBadge}</div>
-                            <p class="text-xs text-slate-500 mt-0.5">Unggah gambar logo utama halaman beranda secara permanen ke Firebase Storage dan salin Security Rules Firebase terbaru (Full Firebase v1.2.0).</p>
+                            <p class="text-xs text-slate-500 mt-0.5">Unggah gambar logo utama halaman beranda secara permanen ke Cloud Firestore (100% Gratis Firebase Spark) dan salin Security Rules Firebase terbaru (v1.2.0).</p>
                         </div>
                         <div class="flex flex-wrap items-center gap-2">
                             <button type="button" onclick="app.openFirebaseRulesModal()" class="px-3.5 py-2 rounded-xl bg-sigatim-50 hover:bg-sigatim-100 text-sigatim-700 border border-sigatim-200 text-xs font-bold inline-flex items-center gap-1.5"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg><span>Security Rules Firebase (Hardened)</span></button>
@@ -4124,11 +4302,11 @@
                     </div>
                     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
                         <div class="lg:col-span-7 bg-white p-5 rounded-2xl shadow-soft border border-slate-100 space-y-4">
-                            <div><h3 class="text-sm font-extrabold text-[#1E103C]">Unggah Gambar Logo Halaman Beranda</h3><p class="text-xs text-slate-500 mt-0.5">Gambar disimpan permanen di Firebase Storage &amp; dokumen publik <code class="font-mono text-sigatim-700">app_settings/public</code> agar tidak pernah hilang.</p></div>
+                            <div><h3 class="text-sm font-extrabold text-[#1E103C]">Unggah Gambar Logo Halaman Beranda</h3><p class="text-xs text-slate-500 mt-0.5">Gambar dikompresi otomatis &amp; disimpan langsung di dokumen publik <code class="font-mono text-sigatim-700">app_settings/public</code> Cloud Firestore (instan tanpa Storage/Drive).</p></div>
                             <div class="p-4 rounded-2xl hero-enggang-bg flex flex-col items-center justify-center text-center min-h-[180px]"><img id="settings-welcome-preview" src="${esc(currentWelcomeLogo)}" alt="Pratinjau Logo Beranda" referrerpolicy="no-referrer" class="h-36 w-auto object-contain rounded-xl drop-shadow-xl" onerror="this.src='${esc(DEFAULT_LOGO_KUTIM)}'"><span class="text-[10px] text-amber-300 font-bold mt-2 uppercase tracking-wider">Pratinjau Tampilan di Beranda</span></div>
                             <form onsubmit="app.savePengaturanLogo(event)" class="space-y-3 text-xs">
                                 <div><label class="font-bold text-slate-700 block mb-1">Unggah File Gambar Baru (PNG / JPG, Maks. 2 MB)</label><input id="settings-logo-file" type="file" accept="image/png,image/jpeg,image/jpg" onchange="app.previewSettingsLogo(this)" class="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:bg-sigatim-100 file:text-sigatim-700 file:font-bold"></div>
-                                <div><label class="font-bold text-slate-700 block mb-1">Atau Tautan URL Gambar Langsung</label><input id="settings-logo-url" type="url" value="${esc(currentWelcomeLogo)}" placeholder="https://..." class="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"></div>
+                                <div><label class="font-bold text-slate-700 block mb-1">Atau Tautan URL Gambar Langsung (Opsional)</label><input id="settings-logo-url" type="url" value="${esc(urlInputVal)}" placeholder="${currentWelcomeLogo.startsWith('data:') ? 'Logo aktif tersimpan di Firestore (kosongkan jika tidak mengubah URL)' : 'https://...'}" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none"></div>
                                 ${state.appSettings.updatedAt ? `<div class="text-[11px] text-slate-400">Terakhir diperbarui: <strong>${esc(state.appSettings.updatedAt)}</strong> oleh ${esc(state.appSettings.updatedBy || 'Admin')}</div>` : ''}
                                 <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-100"><button type="button" onclick="app.resetPengaturanLogoDefault()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Kembalikan Default</button><button id="btn-save-settings-logo" type="submit" class="px-4 py-2 rounded-xl bg-sigatim-700 hover:bg-sigatim-800 text-white font-bold shadow-sm">Simpan &amp; Terapkan ke Beranda</button></div>
                             </form>
@@ -4531,9 +4709,46 @@
                 const entries = Object.entries(t.berkas || {});
                 openModal(`<div class="px-5 py-4 bg-sigatim-900 text-white flex justify-between items-center"><div><h3 class="font-extrabold text-sm">Berkas Pendukung Usulan TKD</h3><p class="text-[11px] text-amber-300">${esc(t.nama)} &bull; ${esc(t.sekolah)}</p></div><button type="button" onclick="app.closeModal()" class="text-xl font-bold">&times;</button></div><div class="p-5 space-y-2.5 overflow-y-auto text-xs">${entries.length ? entries.map(([k, f]) => `<div class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 gap-2"><div class="min-w-0"><div class="font-extrabold uppercase text-sigatim-700 text-[10px]">${esc(k.replace(/_/g, ' '))}</div><div class="font-semibold text-slate-800 truncate">${esc(f.name || 'Dokumen')}</div></div>${f.url && f.url !== '#' ? `<button type="button" data-url="${esc(f.url)}" data-name="${esc(f.name || k)}" data-type="${esc(f.type || '')}" onclick="app.openFilePreviewWindow(this.dataset.url, this.dataset.name, this.dataset.type)" class="px-3 py-1.5 rounded-lg bg-sigatim-700 hover:bg-sigatim-800 text-white font-bold flex-shrink-0">Preview</button>` : '<span class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-600 font-bold text-[10px]">Contoh Demo</span>'}</div>`).join('') : '<div class="text-center text-slate-400 py-6">Tidak ada berkas terlampir.</div>'}</div><div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex justify-end"><button type="button" onclick="app.closeModal()" class="px-4 py-2 rounded-xl bg-sigatim-700 text-white text-xs font-bold">Tutup</button></div>`, 'max-w-lg');
             },
-            openFilePreviewWindow(url, fileName = 'Dokumen', mimeType = '') {
+            async openFilePreviewWindow(url, fileName = 'Dokumen', mimeType = '') {
                 if (!url || url === '#') { showToast('Berkas contoh demo tidak memiliki pratinjau file fisik.', 'info'); return; }
                 if (!isSafePreviewUrl(url)) { showToast('Tautan berkas tidak valid atau diblokir demi keamanan.', 'danger'); return; }
+
+                const renderInlinePreviewModal = (resolvedUrl, finalName, finalMime) => {
+                    const lowerName = String(finalName || 'Dokumen').toLowerCase();
+                    const lowerMime = String(finalMime || '').toLowerCase();
+                    const isImage = lowerMime.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp)$/.test(lowerName);
+                    const isPdf = lowerMime === 'application/pdf' || lowerName.endsWith('.pdf');
+                    const modalBody = isImage
+                        ? `<div class="bg-slate-900 p-4 flex items-center justify-center max-h-[72vh] overflow-auto"><img src="${esc(resolvedUrl)}" alt="${esc(finalName)}" class="max-w-full max-h-[66vh] object-contain rounded-xl shadow-lg"></div>`
+                        : (isPdf
+                            ? `<iframe src="${esc(resolvedUrl)}" class="w-full h-[72vh] border-0 bg-white"></iframe>`
+                            : `<div class="p-8 text-center space-y-3 bg-slate-50"><div class="text-sm font-bold text-slate-800">Pratinjau langsung tidak tersedia untuk format file ini.</div><div class="text-xs text-slate-500">${esc(finalName)}</div><a href="${esc(resolvedUrl)}" download="${esc(finalName)}" class="inline-flex items-center px-4 py-2 rounded-xl bg-sigatim-700 hover:bg-sigatim-800 text-white text-xs font-bold">Unduh Dokumen</a></div>`);
+                    openModal(`<div class="px-5 py-3.5 bg-sigatim-900 text-white flex items-center justify-between gap-3"><strong class="text-xs sm:text-sm font-extrabold truncate">${esc(finalName)}</strong><div class="flex items-center gap-2 flex-shrink-0"><a href="${esc(resolvedUrl)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sigatim-600 hover:bg-sigatim-500 text-white text-xs font-bold">Buka Tab Baru</a><a href="${esc(resolvedUrl)}" download="${esc(finalName)}" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Unduh</a><button type="button" onclick="app.closeModal()" class="text-xl font-bold leading-none px-1">&times;</button></div></div>${modalBody}`, 'max-w-4xl');
+                };
+
+                if (isFirestoreFileUrl(url)) {
+                    openModal(`<div class="px-5 py-4 bg-sigatim-900 text-white flex items-center justify-between"><strong class="text-xs sm:text-sm font-extrabold truncate">${esc(fileName)}</strong><button type="button" onclick="app.closeModal()" class="text-xl font-bold leading-none px-1">&times;</button></div><div class="p-10 text-center space-y-3"><div class="h-8 w-8 rounded-full border-2 border-sigatim-700 border-t-transparent animate-spin mx-auto"></div><div class="text-xs font-bold text-slate-600">Memuat berkas dari Firestore...</div></div>`, 'max-w-md');
+                    try {
+                        const loaded = await loadFirestoreFileBlob(url);
+                        renderInlinePreviewModal(loaded.blobUrl, fileName || loaded.name, mimeType || loaded.type);
+                    } catch (err) {
+                        closeModal();
+                        showToast('Gagal membuka berkas: ' + (err?.message || 'Berkas tidak ditemukan.'), 'danger');
+                    }
+                    return;
+                }
+
+                if (String(url).trim().startsWith('data:')) {
+                    try {
+                        const blobUrl = dataUrlToBlobUrl(url, mimeType);
+                        if (!blobUrl) throw new Error('Data berkas tidak valid.');
+                        renderInlinePreviewModal(blobUrl, fileName, mimeType);
+                    } catch (err) {
+                        showToast('Gagal membuka pratinjau berkas: ' + err.message, 'danger');
+                    }
+                    return;
+                }
+
                 const driveId = extractDriveFileId(url);
                 const lowerName = String(fileName).toLowerCase();
                 const lowerMime = String(mimeType).toLowerCase();
@@ -6401,64 +6616,26 @@
                     "      allow update, delete: if isAdmin();",
                     "    }",
                     "",
-                    "    // Default: tolak seluruh path lain",
-                    "    match /{document=**} { allow read, write: if false; }",
-                    "  }",
-                    "}"
-                ].join('\n');
-
-                const storageRules = [
-                    "rules_version = '2';",
-                    "service firebase.storage {",
-                    "  match /b/{bucket}/o {",
-                    "    function isSignedIn() { return request.auth != null; }",
-                    "    function hasProfile() { return isSignedIn() && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)); }",
-                    "    function userData() { return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data; }",
-                    "    function isActiveUser() { return hasProfile() && userData().status == 'Aktif'; }",
-                    "    function isAdmin() { return isActiveUser() && userData().role == 'Admin'; }",
-                    "    function isKorwil() { return isActiveUser() && userData().role == 'Korwil'; }",
-                    "    function isSekolah() { return isActiveUser() && userData().role == 'Sekolah'; }",
-                    "    function userSekId() { return userData().get('sekolahId', ''); }",
-                    "    function userNpsn() { return userData().get('npsn', ''); }",
-                    "    function userSekNama() { return userData().get('namaSekolah', ''); }",
-                    "    function userKec() { return userData().get('kecamatan', ''); }",
-                    "    function metaVal(meta, key) { return meta != null && key in meta ? meta[key] : ''; }",
-                    "    function ownsFileMeta(meta) {",
-                    "      return metaVal(meta, 'uid') == request.auth.uid",
-                    "        || (userSekId() != '' && metaVal(meta, 'sekolahId') == userSekId())",
-                    "        || (userNpsn() != '' && userNpsn() != '-' && metaVal(meta, 'npsn') == userNpsn())",
-                    "        || (userSekNama() != '' && metaVal(meta, 'sekolah') == userSekNama());",
-                    "    }",
-                    "    function validUploadFile() {",
-                    "      return request.resource != null",
-                    "        && request.resource.size <= 2 * 1024 * 1024",
-                    "        && request.resource.contentType.matches('^(application/pdf|image/(jpeg|jpg|png)|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet)|application/vnd\\.ms-excel)$');",
-                    "    }",
-                    "",
-                    "    // 1. Logo Beranda (Publik boleh baca, hanya Admin boleh unggah/hapus)",
-                    "    match /sigatim/public/{allPaths=**} {",
-                    "      allow read: if true;",
-                    "      allow create, update: if isAdmin() && request.resource != null && request.resource.size <= 2 * 1024 * 1024 && request.resource.contentType.matches('^image/(jpeg|jpg|png)$');",
-                    "      allow delete: if isAdmin();",
-                    "    }",
-                    "",
-                    "    // 2. Berkas Operasional GTK, Kompetensi, TKD, Lapor Bulan, & Mutasi",
-                    "    match /sigatim/berkas/{allPaths=**} {",
+                    "    // 12. Penyimpanan Berkas & Dokumen (100% Firebase Spark - Tanpa Firebase Storage/Drive)",
+                    "    match /file_blobs/{docId} {",
                     "      allow read: if isActiveUser() && (",
                     "        isAdmin()",
-                    "        || (isKorwil() && (metaVal(resource.metadata, 'kecamatan') == userKec() || metaVal(resource.metadata, 'kecamatan') == ''))",
-                    "        || (isSekolah() && ownsFileMeta(resource.metadata))",
+                    "        || ownKec(resource.data.get('kecamatan', ''))",
+                    "        || ownSekRef(resource.data.get('sekolahId', ''), resource.data.get('npsn', ''), resource.data.get('sekolah', ''))",
+                    "        || resource.data.get('uid', '') == request.auth.uid",
                     "      );",
-                    "      allow create, update: if isActiveUser() && validUploadFile() && (",
+                    "      allow create, update: if isActiveUser() && (",
                     "        isAdmin()",
-                    "        || (isKorwil() && metaVal(request.resource.metadata, 'kecamatan') == userKec())",
-                    "        || (isSekolah() && ownsFileMeta(request.resource.metadata) && metaVal(request.resource.metadata, 'kecamatan') == userKec())",
+                    "        || (isKorwil() && ownKec(request.resource.data.get('kecamatan', '')))",
+                    "        || (isSekolah() && validSekWrite(request.resource.data.get('sekolahId', ''), request.resource.data.get('npsn', ''), request.resource.data.get('sekolah', ''), request.resource.data.get('kecamatan', '')))",
                     "      );",
-                    "      allow delete: if isAdmin() || (isKorwil() && metaVal(resource.metadata, 'kecamatan') == userKec()) || (isSekolah() && ownsFileMeta(resource.metadata));",
+                    "      allow delete: if isAdmin()",
+                    "        || (isKorwil() && ownKec(resource.data.get('kecamatan', '')))",
+                    "        || (isSekolah() && (resource.data.get('uid', '') == request.auth.uid || ownSekRef(resource.data.get('sekolahId', ''), resource.data.get('npsn', ''), resource.data.get('sekolah', ''))));",
                     "    }",
                     "",
                     "    // Default: tolak seluruh path lain",
-                    "    match /{allPaths=**} { allow read, write: if false; }",
+                    "    match /{document=**} { allow read, write: if false; }",
                     "  }",
                     "}"
                 ].join('\n');
@@ -6506,15 +6683,15 @@
 
                 openModal(`
                     <div class="px-5 py-4 bg-sigatim-900 text-white flex justify-between items-center">
-                        <div><h3 class="font-extrabold text-sm">Panduan Firebase Security Rules &amp; Storage Rules (Full Firebase v1.2.0)</h3><p class="text-[11px] text-amber-300">100% Firebase (Auth + Firestore + Storage) &bull; Relasi sekolahId/npsn &bull; Isolasi ketat</p></div>
+                        <div><h3 class="font-extrabold text-sm">Panduan Firestore Security Rules (100% Firebase Spark v1.2.0)</h3><p class="text-[11px] text-amber-300">Auth + Cloud Firestore Spark (Gratis &amp; Cepat) &bull; Tanpa Firebase Storage &amp; Tanpa Google Drive</p></div>
                         <button type="button" onclick="app.closeModal()" class="text-xl font-bold">&times;</button>
                     </div>
                     <div class="p-5 overflow-y-auto space-y-4 text-xs">
                         <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] leading-relaxed space-y-1">
-                            <div><strong>Status Keamanan Full Firebase v1.2.0:</strong></div>
+                            <div><strong>Status Keamanan v1.2.0 (100% Firebase Spark Gratis):</strong></div>
                             <div>1. Bypass <code class="font-mono font-bold">!hasProfile()</code> dihapus. Wajib buat dokumen <code class="font-mono font-bold">users/{UID_ADMIN}</code> dengan <code class="font-mono font-bold">{ role: "Admin", status: "Aktif" }</code>.</div>
-                            <div>2. Seluruh berkas (Foto GTK, SK, Sertifikat, Usulan TKD, Lapor Bulan, Mutasi, Logo Beranda) disimpan langsung di <strong>Firebase Storage</strong> pada bucket <code class="font-mono font-bold">${esc(firebaseConfig.storageBucket || '-')}</code> tanpa Google Apps Script.</div>
-                            <div>3. Aktifkan layanan <strong>Storage</strong> di Firebase Console lalu tempel &amp; <strong>Publish</strong> kedua aturan di bawah (Firestore Rules &amp; Storage Rules).</div>
+                            <div>2. <strong>Foto Profil &amp; Logo</strong> dikompresi otomatis di browser lalu disimpan langsung di Cloud Firestore (tampil instan 0 ms). <strong>Dokumen SK/PDF/Berkas</strong> disimpan terpotong aman di koleksi <code class="font-mono font-bold">file_blobs</code> tanpa Firebase Storage &amp; tanpa Google Drive.</div>
+                            <div>3. Tempel &amp; <strong>Publish</strong> aturan Firestore Rules terbaru di bawah pada Firebase Console &rarr; Firestore Database &rarr; Rules agar unggah dokumen besar (&gt;430 KB) aktif penuh.</div>
                             <div>4. <strong>Composite Indexes Firestore Wajib</strong> (menu <em>Indexes &rarr; Composite</em>):</div>
                             <ul class="list-disc pl-5 space-y-0.5 font-mono text-[10px]">
                                 <li><strong>gtk_pegawai</strong>: type (Ascending) + sekolahBinaanIdList (Arrays)</li>
@@ -6530,8 +6707,8 @@
                                 <li><strong>activity_logs</strong>: targetSekolahList (Arrays) + createdAtMs (Descending)</li>
                             </ul>
                         </div>
-                        <div class="space-y-1.5"><div class="flex items-center justify-between"><span class="font-extrabold text-slate-800">1. Firestore Security Rules (Hardened v1.2.0 &mdash; sekolahId/npsn)</span><button type="button" id="btn-copy-fs-rules" class="px-3 py-1 rounded-lg bg-sigatim-700 hover:bg-sigatim-800 text-white font-bold text-[11px]">Salin Firestore Rules</button></div><pre class="p-3 rounded-xl bg-slate-900 text-emerald-300 text-[11px] font-mono overflow-x-auto max-h-56 leading-relaxed">${esc(firestoreRules)}</pre></div>
-                        <div class="space-y-1.5"><div class="flex items-center justify-between"><span class="font-extrabold text-slate-800">2. Firebase Storage Rules (Full Firebase &mdash; Wajib Publish di menu Storage &rarr; Rules)</span><button type="button" id="btn-copy-st-rules" class="px-3 py-1 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold text-[11px]">Salin Storage Rules</button></div><pre class="p-3 rounded-xl bg-slate-900 text-sky-300 text-[11px] font-mono overflow-x-auto max-h-56 leading-relaxed">${esc(storageRules)}</pre></div>
+                        <div class="space-y-1.5"><div class="flex items-center justify-between"><span class="font-extrabold text-slate-800">1. Firestore Security Rules (Hardened v1.2.0 &mdash; termasuk file_blobs)</span><button type="button" id="btn-copy-fs-rules" class="px-3 py-1 rounded-lg bg-sigatim-700 hover:bg-sigatim-800 text-white font-bold text-[11px]">Salin Firestore Rules</button></div><pre class="p-3 rounded-xl bg-slate-900 text-emerald-300 text-[11px] font-mono overflow-x-auto max-h-56 leading-relaxed">${esc(firestoreRules)}</pre></div>
+                        <div class="space-y-1.5"><div class="flex items-center justify-between"><span class="font-extrabold text-slate-800">2. Penyimpanan 100% Firebase Spark (Gratis &amp; Instan)</span></div><div class="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-[11px] leading-relaxed">Aplikasi ini berjalan penuh pada <strong>Firebase Spark (Gratis)</strong> memakai Auth + Cloud Firestore saja&mdash;tanpa layanan Firebase Storage berbayar dan tanpa Google Drive Apps Script.</div></div>
                         <div class="space-y-1.5"><div class="flex items-center justify-between"><span class="font-extrabold text-slate-800">3. Cloud Function Cascade Update Sekolah (Opsional / Paket Blaze)</span><button type="button" id="btn-copy-cf-rules" class="px-3 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-[11px]">Salin Cloud Function</button></div><pre class="p-3 rounded-xl bg-slate-900 text-amber-300 text-[11px] font-mono overflow-x-auto max-h-48 leading-relaxed">${esc(cloudFnSnippet)}</pre></div>
                     </div>
                     <div class="px-5 py-3 bg-slate-50 border-t border-slate-100 flex justify-end"><button type="button" onclick="app.closeModal()" class="px-4 py-2 rounded-xl bg-sigatim-700 text-white text-xs font-bold">Tutup</button></div>
@@ -6539,8 +6716,6 @@
 
                 const btnFs = document.getElementById('btn-copy-fs-rules');
                 if (btnFs) btnFs.onclick = () => copyTextToClipboard(firestoreRules, 'Firestore Security Rules');
-                const btnSt = document.getElementById('btn-copy-st-rules');
-                if (btnSt) btnSt.onclick = () => copyTextToClipboard(storageRules, 'Firebase Storage Rules');
                 const btnCf = document.getElementById('btn-copy-cf-rules');
                 if (btnCf) btnCf.onclick = () => copyTextToClipboard(cloudFnSnippet, 'Cloud Function Cascade Update');
             },
@@ -6559,27 +6734,29 @@
                 const btn = document.getElementById('btn-save-settings-logo');
                 if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan...'; }
                 try {
-                    const prevDriveFileId = state.appSettings.logoWelcomeStoragePath || extractFirebaseStoragePath(state.appSettings.logoWelcomeDriveFileId || state.appSettings.logoWelcomeUrl) || '';
+                    const prevDriveFileId = state.appSettings.logoWelcomeDriveFileId || extractDriveFileId(state.appSettings.logoWelcomeUrl) || '';
                     const file = document.getElementById('settings-logo-file')?.files?.[0];
                     let finalUrl = String(document.getElementById('settings-logo-url')?.value || '').trim();
                     let nextDriveFileId = '';
                     if (file) {
                         const uploaded = await uploadBerkasFile(file, 'app_settings', true, false, { subFolder: 'logo_beranda' });
                         finalUrl = uploaded.url;
-                        nextDriveFileId = uploaded.storagePath || uploaded.driveFileId || extractFirebaseStoragePath(finalUrl) || '';
+                        nextDriveFileId = uploaded.driveFileId || extractDriveFileId(finalUrl) || '';
                     }
-                    if (!file && finalUrl.startsWith('blob:')) finalUrl = state.appSettings.logoWelcomeUrl || DEFAULT_LOGO_SIGATIM;
+                    if (!file && (!finalUrl || finalUrl.startsWith('blob:'))) finalUrl = state.appSettings.logoWelcomeUrl || DEFAULT_LOGO_SIGATIM;
                     if (!finalUrl) finalUrl = DEFAULT_LOGO_SIGATIM;
-                    finalUrl = toDriveImageUrl(finalUrl, 1000);
-                    if (!isSafeHttpUrl(finalUrl)) throw new Error('URL gambar logo wajib diawali https:// atau http://');
-                    if (!nextDriveFileId) nextDriveFileId = extractFirebaseStoragePath(finalUrl) || '';
+                    if (!isSafeImageDataUrl(finalUrl)) {
+                        finalUrl = toDriveImageUrl(finalUrl, 1000);
+                        if (!isSafeHttpUrl(finalUrl)) throw new Error('URL gambar logo wajib diawali https:// atau http://');
+                    }
+                    if (!nextDriveFileId && !isSafeImageDataUrl(finalUrl)) nextDriveFileId = extractDriveFileId(finalUrl) || '';
                     const publicPayload = {
                         logoWelcomeUrl: finalUrl,
-                        logoWelcomeStoragePath: nextDriveFileId,
+                        logoWelcomeStoragePath: '',
                         logoWelcomeDriveFileId: nextDriveFileId,
                         logoInstansiUrl: state.appSettings.logoInstansiUrl || DEFAULT_LOGO_KUTIM,
-                        logoInstansiStoragePath: state.appSettings.logoInstansiStoragePath || extractFirebaseStoragePath(state.appSettings.logoInstansiUrl || '') || '',
-                        logoInstansiDriveFileId: state.appSettings.logoInstansiStoragePath || state.appSettings.logoInstansiDriveFileId || '',
+                        logoInstansiStoragePath: '',
+                        logoInstansiDriveFileId: state.appSettings.logoInstansiDriveFileId || extractDriveFileId(state.appSettings.logoInstansiUrl || '') || '',
                         updatedAt: formatDateNow(),
                         updatedBy: state.user.displayName
                     };
@@ -6594,14 +6771,14 @@
             async resetPengaturanLogoDefault() {
                 if (state.user?.role !== 'Admin' || !state.settingsUnlocked) return;
                 try {
-                    const prevDriveFileId = state.appSettings.logoWelcomeStoragePath || extractFirebaseStoragePath(state.appSettings.logoWelcomeDriveFileId || state.appSettings.logoWelcomeUrl) || '';
+                    const prevDriveFileId = state.appSettings.logoWelcomeDriveFileId || extractDriveFileId(state.appSettings.logoWelcomeUrl) || '';
                     const publicPayload = {
                         logoWelcomeUrl: DEFAULT_LOGO_SIGATIM,
                         logoWelcomeStoragePath: '',
                         logoWelcomeDriveFileId: '',
                         logoInstansiUrl: state.appSettings.logoInstansiUrl || DEFAULT_LOGO_KUTIM,
-                        logoInstansiStoragePath: state.appSettings.logoInstansiStoragePath || extractFirebaseStoragePath(state.appSettings.logoInstansiUrl || '') || '',
-                        logoInstansiDriveFileId: state.appSettings.logoInstansiStoragePath || state.appSettings.logoInstansiDriveFileId || '',
+                        logoInstansiStoragePath: '',
+                        logoInstansiDriveFileId: state.appSettings.logoInstansiDriveFileId || extractDriveFileId(state.appSettings.logoInstansiUrl || '') || '',
                         updatedAt: formatDateNow(),
                         updatedBy: state.user.displayName
                     };

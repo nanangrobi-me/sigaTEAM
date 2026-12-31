@@ -276,14 +276,38 @@
             );
         }
 
-        function toAuthEmail(identifier, role) {
+        function isValidAuthEmail(email) {
+            const s = String(email || '').trim().toLowerCase();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) return false;
+            const [local, domain] = s.split('@');
+            if (!local || !domain || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+            if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..') || domain.startsWith('-') || domain.endsWith('-')) return false;
+            return true;
+        }
+
+        function normalizeAccountIdentifier(identifier, role) {
             const raw = String(identifier || '').trim().toLowerCase();
-            if (!raw) return '';
-            if (raw.includes('@')) return raw;
-            const clean = raw.replace(/[^a-z0-9._-]/g, '');
-            if (role === 'Korwil') return `${clean}@korwil.sigatim.id`;
-            if (role === 'Sekolah') return `${clean}@sekolah.sigatim.id`;
-            return raw;
+            if (!raw) return { username: '', authEmail: '' };
+            if (raw.includes('@')) {
+                const compactEmail = raw.replace(/\s+/g, '');
+                if (!isValidAuthEmail(compactEmail)) return { username: raw, authEmail: '' };
+                return { username: compactEmail, authEmail: compactEmail };
+            }
+            const clean = raw
+                .replace(/[^a-z0-9._-]/g, '')
+                .replace(/\.{2,}/g, '.')
+                .replace(/^\.+|\.+$/g, '');
+            if (!clean) return { username: '', authEmail: '' };
+            const authEmail = role === 'Korwil'
+                ? `${clean}@korwil.sigatim.id`
+                : role === 'Sekolah'
+                    ? `${clean}@sekolah.sigatim.id`
+                    : raw;
+            return { username: clean, authEmail: isValidAuthEmail(authEmail) ? authEmail : '' };
+        }
+
+        function toAuthEmail(identifier, role) {
+            return normalizeAccountIdentifier(identifier, role).authEmail;
         }
 
         async function initFirebaseIfProduction() {
@@ -703,14 +727,16 @@
                 'auth/invalid-credential': 'Username, email, atau password salah.',
                 'auth/user-not-found': 'Akun tidak terdaftar di Firebase Authentication.',
                 'auth/wrong-password': 'Password yang dimasukkan salah.',
-                'auth/invalid-email': 'Format email tidak valid.',
+                'auth/invalid-email': 'Format username atau email tidak valid. Gunakan huruf, angka, titik/strip tanpa spasi (contoh: korwil.bengalon) atau email lengkap.',
+                'auth/email-already-in-use': 'Username atau email ini sudah terdaftar di Firebase Auth. Gunakan username lain.',
+                'auth/weak-password': 'Password terlalu lemah. Gunakan minimal 6 karakter.',
                 'auth/user-disabled': 'Akun ini dinonaktifkan di Firebase Console.',
                 'auth/too-many-requests': 'Terlalu banyak percobaan login. Tunggu beberapa menit lalu coba lagi.',
                 'auth/network-request-failed': 'Koneksi internet bermasalah. Periksa jaringan Anda.',
                 'auth/operation-not-allowed': 'Metode login Email/Password belum diaktifkan di Firebase Console.',
                 'auth/unauthorized-domain': 'Domain hosting belum terdaftar di Authorized domains Firebase Auth.'
             };
-            return map[code] || err?.message || 'Login gagal. Periksa kembali kredensial Anda.';
+            return map[code] || err?.message || 'Operasi autentikasi gagal. Periksa kembali kredensial Anda.';
         }
 
         function parseSafeInt(rawVal, fallback = 0, min = 0, max = 999999) {
@@ -4580,17 +4606,24 @@
                         await initFirebaseIfProduction();
                         let cred = null;
                         let matchedRoleHint = '';
-                        if (identifier.includes('@')) cred = await fbMod.signInWithEmailAndPassword(fbAuth, identifier.toLowerCase(), password);
-                        else {
+                        if (identifier.includes('@')) {
+                            const compactEmail = identifier.replace(/\s+/g, '').toLowerCase();
+                            if (!isValidAuthEmail(compactEmail)) throw { code: 'auth/invalid-email' };
+                            cred = await fbMod.signInWithEmailAndPassword(fbAuth, compactEmail, password);
+                        } else {
                             const cachedRole = readLoginDomainHint(identifier);
                             const primaryRole = cachedRole || (identifier.toLowerCase().startsWith('korwil.') ? 'Korwil' : 'Sekolah');
                             const secondaryRole = primaryRole === 'Korwil' ? 'Sekolah' : 'Korwil';
+                            const primaryEmail = toAuthEmail(identifier, primaryRole);
+                            if (!isValidAuthEmail(primaryEmail)) throw { code: 'auth/invalid-email' };
                             try {
-                                cred = await fbMod.signInWithEmailAndPassword(fbAuth, toAuthEmail(identifier, primaryRole), password);
+                                cred = await fbMod.signInWithEmailAndPassword(fbAuth, primaryEmail, password);
                                 matchedRoleHint = primaryRole;
                             } catch (firstErr) {
                                 if (firstErr?.code === 'auth/invalid-credential' || firstErr?.code === 'auth/user-not-found') {
-                                    cred = await fbMod.signInWithEmailAndPassword(fbAuth, toAuthEmail(identifier, secondaryRole), password);
+                                    const secondaryEmail = toAuthEmail(identifier, secondaryRole);
+                                    if (!isValidAuthEmail(secondaryEmail)) throw { code: 'auth/invalid-email' };
+                                    cred = await fbMod.signInWithEmailAndPassword(fbAuth, secondaryEmail, password);
                                     matchedRoleHint = secondaryRole;
                                 } else throw firstErr;
                             }
@@ -6056,7 +6089,9 @@
                                     if (processedUsers.has(uLow)) { failedRows.push({ username: item.username, error: 'Username sudah terdaftar / duplikat (dilewati).' }); continue; }
                                     processedUsers.add(uLow);
                                     try {
-                                        const authEmail = toAuthEmail(item.username, roleLabel);
+                                        const { username: normalizedUsername, authEmail } = normalizeAccountIdentifier(item.username, roleLabel);
+                                        if (!authEmail) throw new Error('Format username/email tidak valid. Gunakan huruf, angka, titik/strip tanpa spasi atau email lengkap.');
+                                        item.username = normalizedUsername;
                                         let resolvedSekId = '';
                                         if (tab === 'sekolah') {
                                             const existingSek = (state.data.sekolah || []).find(s => (item.npsn && String(s.npsn || '').trim() === String(item.npsn).trim()) || (s.nama || '').toLowerCase() === item.namaSekolah.toLowerCase());
@@ -6072,7 +6107,7 @@
                                         const { uid } = await provisionAuthUserIfProduction(authEmail, item.password, profileObj);
                                         await dbAdd(col, { ...item, ...(tab === 'sekolah' ? { sekolahId: resolvedSekId } : {}), authUid: uid, authEmail, password: IS_PREVIEW ? item.password : '•••••••• (Firebase Auth)' });
                                         successCount += 1;
-                                    } catch (rowErr) { failedRows.push({ username: item.username, error: rowErr.message || 'Gagal' }); }
+                                    } catch (rowErr) { failedRows.push({ username: item.username, error: formatAuthErrorMessage(rowErr) || 'Gagal' }); }
                                 }
                                 await logActivity(`Import Excel akun ${tab}: ${successCount} berhasil, ${failedRows.length} gagal`);
                                 closeModal(); resetAllPages(); renderMainContent();
@@ -6089,7 +6124,7 @@
             },
             openCreateUserModal(tab) {
                 if (state.user.role !== 'Admin') return;
-                openModal(`<div class="px-5 py-4 bg-sigatim-900 text-white flex justify-between items-center"><h3 class="font-extrabold text-sm">Generate Akun ${tab === 'korwil' ? 'Korwil Kecamatan' : 'Operator Sekolah'}</h3><button type="button" onclick="app.closeModal()" class="text-xl font-bold">&times;</button></div><form onsubmit="app.saveNewUser(event, '${esc(tab)}')" class="p-5 space-y-3 text-xs"><div><label class="font-bold block mb-1">Kecamatan *</label><select name="kecamatan" class="w-full px-3 py-2 rounded-xl border border-slate-200">${DAFTAR_KECAMATAN.map(k => `<option value="${k}">${k}</option>`).join('')}</select></div>${tab === 'sekolah' ? `<div class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label class="font-bold block mb-1">NPSN *</label><input name="npsn" required class="w-full px-3 py-2 rounded-xl border border-slate-200"></div><div><label class="font-bold block mb-1">Jenjang *</label><select name="jenjang" class="w-full px-3 py-2 rounded-xl border border-slate-200"><option value="SD">SD</option><option value="SMP">SMP</option></select></div><div><label class="font-bold block mb-1">Jenis Sekolah *</label><select name="statusSekolah" class="w-full px-3 py-2 rounded-xl border border-slate-200"><option value="Negeri">Negeri</option><option value="Swasta">Swasta</option></select></div></div><div><label class="font-bold block mb-1">Nama Sekolah *</label><input name="namaSekolah" required class="w-full px-3 py-2 rounded-xl border border-slate-200"></div>` : ''}<div class="grid grid-cols-2 gap-3"><div><label class="font-bold block mb-1">Username *</label><input name="username" required placeholder="${tab === 'korwil' ? 'korwil.bengalon' : 'npsn / username'}" class="w-full px-3 py-2 rounded-xl border border-slate-200"></div><div><label class="font-bold block mb-1">Password (Min. 6 Karakter) *</label><input name="password" minlength="6" required value="${tab === 'korwil' ? 'kutim2026' : 'sekolah2026'}" class="w-full px-3 py-2 rounded-xl border border-slate-200"></div></div><div class="flex justify-end gap-2 pt-2"><button type="button" onclick="app.closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 font-bold">Batal</button><button id="btn-save-new-user" type="submit" class="px-4 py-2 rounded-xl bg-sigatim-700 text-white font-bold">Generate Akun</button></div></form>`, 'max-w-md');
+                openModal(`<div class="px-5 py-4 bg-sigatim-900 text-white flex justify-between items-center"><h3 class="font-extrabold text-sm">Generate Akun ${tab === 'korwil' ? 'Korwil Kecamatan' : 'Operator Sekolah'}</h3><button type="button" onclick="app.closeModal()" class="text-xl font-bold">&times;</button></div><form onsubmit="app.saveNewUser(event, '${esc(tab)}')" class="p-5 space-y-3 text-xs"><div><label class="font-bold block mb-1">Kecamatan *</label><select name="kecamatan" class="w-full px-3 py-2 rounded-xl border border-slate-200">${DAFTAR_KECAMATAN.map(k => `<option value="${k}">${k}</option>`).join('')}</select></div>${tab === 'sekolah' ? `<div class="grid grid-cols-1 sm:grid-cols-3 gap-3"><div><label class="font-bold block mb-1">NPSN *</label><input name="npsn" required class="w-full px-3 py-2 rounded-xl border border-slate-200"></div><div><label class="font-bold block mb-1">Jenjang *</label><select name="jenjang" class="w-full px-3 py-2 rounded-xl border border-slate-200"><option value="SD">SD</option><option value="SMP">SMP</option></select></div><div><label class="font-bold block mb-1">Jenis Sekolah *</label><select name="statusSekolah" class="w-full px-3 py-2 rounded-xl border border-slate-200"><option value="Negeri">Negeri</option><option value="Swasta">Swasta</option></select></div></div><div><label class="font-bold block mb-1">Nama Sekolah *</label><input name="namaSekolah" required class="w-full px-3 py-2 rounded-xl border border-slate-200"></div>` : ''}<div class="grid grid-cols-2 gap-3"><div><label class="font-bold block mb-1">Username *</label><input name="username" required placeholder="${tab === 'korwil' ? 'korwil.bengalon' : 'npsn / username'}" class="w-full px-3 py-2 rounded-xl border border-slate-200"><div class="text-[10px] text-slate-400 mt-1">Huruf, angka, titik/strip tanpa spasi (atau email lengkap)</div></div><div><label class="font-bold block mb-1">Password (Min. 6 Karakter) *</label><input name="password" minlength="6" required value="${tab === 'korwil' ? 'kutim2026' : 'sekolah2026'}" class="w-full px-3 py-2 rounded-xl border border-slate-200"></div></div><div class="flex justify-end gap-2 pt-2"><button type="button" onclick="app.closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 font-bold">Batal</button><button id="btn-save-new-user" type="submit" class="px-4 py-2 rounded-xl bg-sigatim-700 text-white font-bold">Generate Akun</button></div></form>`, 'max-w-md');
             },
             async saveNewUser(e, tab) {
                 e.preventDefault();
@@ -6101,7 +6136,11 @@
                     payload.status = 'Aktif';
                     const roleLabel = tab === 'korwil' ? 'Korwil' : 'Sekolah';
                     const rawPass = String(payload.password || '').trim();
-                    const authEmail = toAuthEmail(payload.username, roleLabel);
+                    const { username: normalizedUsername, authEmail } = normalizeAccountIdentifier(payload.username, roleLabel);
+                    if (!authEmail) {
+                        throw new Error('Format username atau email tidak valid. Gunakan huruf, angka, titik/strip tanpa spasi (contoh: korwil.bengalon) atau email lengkap (contoh: nama@gmail.com).');
+                    }
+                    payload.username = normalizedUsername;
                     if (IS_PREVIEW) {
                         const uLow = String(payload.username || '').trim().toLowerCase();
                         if ([...(state.data.korwil_users || []), ...(state.data.sekolah_users || [])].some(u => String(u.username || '').trim().toLowerCase() === uLow)) {
@@ -6127,7 +6166,7 @@
                     await logActivity(`Generate akun ${tab} (Firebase Auth): ${payload.username}`);
                     closeModal(); renderMainContent();
                     copyTextToClipboard(`Username: ${payload.username}\nPassword Awal: ${rawPass}`, `Akun ${payload.username} dibuat & kredensial`);
-                } catch (err) { showToast('Gagal membuat akun: ' + err.message, 'danger'); if (btn) { btn.disabled = false; btn.textContent = 'Generate Akun'; } }
+                } catch (err) { showToast('Gagal membuat akun: ' + formatAuthErrorMessage(err), 'danger'); if (btn) { btn.disabled = false; btn.textContent = 'Generate Akun'; } }
             },
             copyUserCredsById(col, id) {
                 const u = (state.data[col] || []).find(x => x.id === id);
